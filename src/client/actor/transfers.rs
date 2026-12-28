@@ -245,13 +245,19 @@ impl ClientActor {
         token: u32,
         conn_id: ConnId,
         direction: TransferDirection,
+        error: Option<&str>,
     ) {
         let updates = match direction {
-            TransferDirection::Download => self.downloads.handle_file_connection_closed(conn_id),
-            TransferDirection::Upload => {
-                self.uploads
-                    .handle_file_connection_closed(username, token, conn_id, &self.users)
+            TransferDirection::Download => {
+                self.downloads.handle_file_connection_closed(conn_id, error)
             }
+            TransferDirection::Upload => self.uploads.handle_file_connection_closed(
+                username,
+                token,
+                conn_id,
+                error,
+                &self.users,
+            ),
         };
         self.emit_transfers(updates);
     }

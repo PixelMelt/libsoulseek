@@ -645,6 +645,7 @@ impl Uploads {
         username: &str,
         token: u32,
         conn_id: ConnId,
+        error: Option<&str>,
         users: &Users,
     ) -> Vec<TransferWork> {
         let Some(key) = self.transfers.key_by_conn(conn_id).cloned().or_else(|| {
@@ -662,7 +663,17 @@ impl Uploads {
                 let delivered_bytes = transfer.bytes_done.saturating_sub(transfer.started_offset);
                 self.finish(&key, delivered_bytes)
             }
-            TransferPhase::Transferring => self.fail_notified(&key, CONNECTION_CLOSED.into()),
+            TransferPhase::Transferring => {
+                info!(
+                    username = key.0,
+                    virtual_path = key.1,
+                    bytes_done = transfer.bytes_done,
+                    size = transfer.size,
+                    error,
+                    "upload connection closed"
+                );
+                self.fail_notified(&key, CONNECTION_CLOSED.into())
+            }
             _ => self.fail(&key, CONNECTION_TIMEOUT.into()),
         };
         updates.extend(self.check_queue(users));
@@ -1034,7 +1045,7 @@ mod tests {
 
         fn close(&mut self, token: u32, conn_id: ConnId) -> Vec<TransferWork> {
             self.uploads
-                .handle_file_connection_closed("peer", token, conn_id, &self.users)
+                .handle_file_connection_closed("peer", token, conn_id, None, &self.users)
         }
 
         fn drop_request(&mut self, username: &str, is_offline: bool) {

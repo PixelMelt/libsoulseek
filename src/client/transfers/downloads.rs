@@ -1000,7 +1000,11 @@ impl Downloads {
         self.fail(&key, format!("{LOCAL_FILE_ERROR}: {error}"))
     }
 
-    pub fn handle_file_connection_closed(&mut self, conn_id: ConnId) -> Vec<TransferWork> {
+    pub fn handle_file_connection_closed(
+        &mut self,
+        conn_id: ConnId,
+        error: Option<&str>,
+    ) -> Vec<TransferWork> {
         if let Some(key) = self.closing.remove(&conn_id) {
             self.settle_discards(&key);
         }
@@ -1008,8 +1012,19 @@ impl Downloads {
             return Vec::new();
         };
         self.transfers.detach_conn(&key);
-        match self.transfers.get(&key).unwrap().phase {
-            TransferPhase::Transferring => self.fail(&key, CONNECTION_CLOSED.into()),
+        let transfer = self.transfers.get(&key).unwrap();
+        match transfer.phase {
+            TransferPhase::Transferring => {
+                info!(
+                    username = key.0,
+                    virtual_path = key.1,
+                    bytes_done = transfer.bytes_done,
+                    size = transfer.size,
+                    error,
+                    "download connection closed"
+                );
+                self.fail(&key, CONNECTION_CLOSED.into())
+            }
             _ => Vec::new(),
         }
     }
@@ -1631,7 +1646,7 @@ mod tests {
         let downloads = &mut harness.downloads;
         assert!(downloads.handle_download_progress(1, 0).is_empty());
         assert!(downloads.handle_transfer_error(1, "stale").is_empty());
-        assert!(downloads.handle_file_connection_closed(1).is_empty());
+        assert!(downloads.handle_file_connection_closed(1, None).is_empty());
         assert_eq!(harness.phase(&key), TransferPhase::Transferring);
     }
 
@@ -2268,14 +2283,14 @@ mod tests {
         let key = harness.queue("Music\\a.mp3").await;
         harness.start(&key.1, 7, 1);
         assert_eq!(harness.write_partial(b"abc").await, 0);
-        let _ = harness.downloads.handle_file_connection_closed(1);
+        let _ = harness.downloads.handle_file_connection_closed(1, None);
 
         let id = harness.transfer(&key).id;
         let _ = harness.downloads.retry(&mut harness.users, id);
         harness.settle().await;
         harness.start(&key.1, 8, 2);
         assert_eq!(harness.write_partial(b"").await, 3);
-        let _ = harness.downloads.handle_file_connection_closed(2);
+        let _ = harness.downloads.handle_file_connection_closed(2, None);
 
         let id = harness.transfer(&key).id;
         let _ = harness.downloads.retry(&mut harness.users, id);
@@ -2297,7 +2312,7 @@ mod tests {
         assert!(
             harness
                 .downloads
-                .handle_file_connection_closed(1)
+                .handle_file_connection_closed(1, None)
                 .is_empty()
         );
         assert_eq!(harness.partials(), 1);
@@ -2321,7 +2336,7 @@ mod tests {
         assert!(
             harness
                 .downloads
-                .handle_file_connection_closed(1)
+                .handle_file_connection_closed(1, None)
                 .is_empty()
         );
         harness.wait_for_partials(0).await;
@@ -2356,7 +2371,7 @@ mod tests {
         assert!(
             harness
                 .downloads
-                .handle_file_connection_closed(1)
+                .handle_file_connection_closed(1, None)
                 .is_empty()
         );
         harness.wait_for_partials(0).await;
@@ -2516,7 +2531,7 @@ mod tests {
         assert!(
             harness
                 .downloads
-                .handle_file_connection_closed(1)
+                .handle_file_connection_closed(1, None)
                 .is_empty()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2563,7 +2578,7 @@ mod tests {
         assert!(
             harness
                 .downloads
-                .handle_file_connection_closed(1)
+                .handle_file_connection_closed(1, None)
                 .is_empty()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;

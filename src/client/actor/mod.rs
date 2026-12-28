@@ -341,7 +341,14 @@ impl ClientActor {
                 token,
                 conn_id,
                 direction,
-            } => self.handle_file_connection_closed(&username, token, conn_id, direction),
+                error,
+            } => self.handle_file_connection_closed(
+                &username,
+                token,
+                conn_id,
+                direction,
+                error.as_deref(),
+            ),
         }
     }
 }

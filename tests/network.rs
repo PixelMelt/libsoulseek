@@ -129,10 +129,14 @@ async fn login_peer_message_and_file_transfer() {
     .await;
     wait_for(&mut alice.events, |event| match event {
         NetworkEvent::FileConnectionClosed {
-            token, direction, ..
+            token,
+            direction,
+            error,
+            ..
         } => {
             assert_eq!(token, 42);
             assert_eq!(direction, TransferDirection::Download);
+            assert_eq!(error, None);
             Some(())
         }
         _ => None,

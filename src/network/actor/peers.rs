@@ -428,6 +428,7 @@ impl Actor {
                         token,
                         conn_id,
                         direction,
+                        error,
                     });
                 }
             }
@@ -543,5 +544,27 @@ mod tests {
         assert!(actor.pending_outgoing.is_empty());
         assert_eq!(actor.peers.count(), 1);
         assert!(!actor.peers.contains(busy_id));
+    }
+
+    #[test]
+    fn a_closed_file_connection_reports_why_it_closed() {
+        let (mut actor, mut events) = actor(8);
+        let (conn_id, _rx) = conn(&mut actor, "peer", ConnectionType::File);
+        actor.peers.get_mut(conn_id).unwrap().file_transfer = Some((7, TransferDirection::Upload));
+
+        actor.handle_conn_event(ConnEvent::Closed {
+            conn_id,
+            error: Some("upload stalled".into()),
+        });
+
+        let errors: Vec<Option<String>> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                NetworkEvent::FileConnectionClosed {
+                    token: 7, error, ..
+                } => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, vec![Some("upload stalled".to_owned())]);
     }
 }

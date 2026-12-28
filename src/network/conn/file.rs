@@ -42,8 +42,8 @@ pub(super) async fn run_file_loop(
                     Some(ConnControl::SendFileInit(token)) => {
                         init_exchanged = true;
                         let bytes = FileTransferInit { token }.to_bytes();
-                        if write_all(&mut writer, &bytes).await.is_err() {
-                            break Some("write failed".into());
+                        if let Err(error) = write_all(&mut writer, &bytes).await {
+                            break Some(format!("write failed: {error}"));
                         }
                     }
                     Some(ConnControl::Download { open, size }) => {
@@ -154,11 +154,8 @@ async fn receive(
     offset: u64,
     mut bytes_left: u64,
 ) -> Result<(), Option<String>> {
-    if write_all(writer, &FileOffset { offset }.to_bytes())
-        .await
-        .is_err()
-    {
-        return Err(Some("write failed".into()));
+    if let Err(error) = write_all(writer, &FileOffset { offset }.to_bytes()).await {
+        return Err(Some(format!("write failed: {error}")));
     }
     task.report(FileEvent::DownloadProgress { bytes_left })
         .await;
@@ -288,7 +285,7 @@ async fn run_upload(
         };
         match written {
             Ok(Ok(())) => {}
-            Ok(Err(_)) => return Some("write failed".into()),
+            Ok(Err(error)) => return Some(format!("write failed: {error}")),
             Err(_) => return Some("upload stalled".into()),
         }
         bytes_sent += count as u64;
@@ -431,6 +428,42 @@ mod tests {
 
         assert_eq!(received.len(), 99_000);
         assert_done(&mut harness.events);
+    }
+
+    #[tokio::test]
+    async fn an_upload_the_peer_hangs_up_on_reports_the_write_error() {
+        let mut harness = start(Arc::new(TransferLimits::default())).await;
+        harness
+            .control
+            .send(ConnControl::SendFileInit(9))
+            .await
+            .unwrap();
+        let open = OpenUpload::new(|_| {
+            Box::pin(async { Ok(Box::new(tokio::io::repeat(7)) as FileReader) })
+        });
+        harness
+            .control
+            .send(ConnControl::Upload {
+                open,
+                size: 1 << 30,
+            })
+            .await
+            .unwrap();
+        assert_eq!(harness.peer.read_u32_le().await.unwrap(), 9);
+        harness.peer.write_u64_le(0).await.unwrap();
+        let mut first = [0u8; 4096];
+        harness.peer.read_exact(&mut first).await.unwrap();
+        drop(harness.peer);
+        harness.task.await.unwrap();
+
+        let error = std::iter::from_fn(|| harness.events.try_recv().ok())
+            .find_map(|event| match event {
+                ConnEvent::Closed { error, .. } => Some(error),
+                _ => None,
+            })
+            .unwrap()
+            .unwrap();
+        assert!(error.starts_with("write failed: "), "{error}");
     }
 
     #[tokio::test]

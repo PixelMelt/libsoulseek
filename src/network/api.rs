@@ -173,5 +173,6 @@ pub enum NetworkEvent {
         token: u32,
         conn_id: ConnId,
         direction: TransferDirection,
+        error: Option<String>,
     },
 }
