@@ -1,6 +1,6 @@
 # 20. The share catalog is persisted and served at boot
 
-Status: Accepted (supersedes ADR 0003 in part, ADR 0017 and ADR 0018; refines newkitine ADR 0033; refined by ADR 0030)
+Status: Accepted (supersedes ADR 0003 in part, ADR 0017 and ADR 0018; refines newkitine ADR 0033; refined by ADR 0030 and ADR 0039)
 Nicotine+: Matches: Nicotine+ persists its share databases, serves them at login, and keeps serving the old list during a rescan
 
 ## Context

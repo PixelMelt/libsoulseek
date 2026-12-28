@@ -5,7 +5,7 @@ mod local;
 mod share_rules;
 mod shares;
 
-pub use catalog::{CatalogError, CatalogFile, CatalogFolder, ShareCatalog};
+pub use catalog::{CatalogError, CatalogFile, CatalogFolder, PreviousCatalog, ShareCatalog};
 pub use download_naming::{
     DEFAULT_BASENAME_BYTE_LIMIT, candidate_basenames, download_basename, download_folder,
     incomplete_basename,

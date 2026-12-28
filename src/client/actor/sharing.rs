@@ -11,7 +11,7 @@ use super::ClientActor;
 use crate::client::shares::{self, SharesIndex};
 use crate::client::{ClientEvent, Observation};
 use crate::protocol::{PeerMessage, ServerRequest};
-use crate::storage::{ScanError, ScanProgress, ShareCatalog, ShareSource};
+use crate::storage::{PreviousCatalog, ScanError, ScanProgress, ShareCatalog, ShareSource};
 use crate::types::Restriction;
 
 const BROWSE_COALESCE_WINDOW: Duration = Duration::from_millis(400);
@@ -96,17 +96,16 @@ impl Sharing {
 async fn install(
     generation: u64,
     results: &ScanResults,
-    catalog: ShareCatalog,
+    catalog: Arc<ShareCatalog>,
     source: &Arc<dyn ShareSource>,
 ) -> Result<(), ScanError> {
     let source = source.clone();
-    let index =
-        tokio::task::spawn_blocking(move || SharesIndex::from_catalog(Arc::new(catalog), source))
-            .await
-            .map_err(|error| ScanError::Panicked {
-                reason: error.to_string(),
-            })?
-            .map_err(|error| ScanError::Source(Box::new(error)))?;
+    let index = tokio::task::spawn_blocking(move || SharesIndex::from_catalog(catalog, source))
+        .await
+        .map_err(|error| ScanError::Panicked {
+            reason: error.to_string(),
+        })?
+        .map_err(|error| ScanError::Source(Box::new(error)))?;
     let _ = results.send((generation, ScanUpdate::Index(Box::new(index))));
     Ok(())
 }
@@ -115,11 +114,14 @@ async fn load(
     generation: u64,
     results: &ScanResults,
     source: &Arc<dyn ShareSource>,
-) -> Result<(), ScanError> {
-    match source.load().await? {
-        Some(catalog) => install(generation, results, catalog, source).await,
-        None => Ok(()),
-    }
+    previous: PreviousCatalog,
+) -> Result<Option<PreviousCatalog>, ScanError> {
+    let Some(catalog) = source.load(previous).await? else {
+        return Ok(None);
+    };
+    let catalog = Arc::new(catalog);
+    install(generation, results, catalog.clone(), source).await?;
+    Ok(Some(PreviousCatalog::new(catalog)))
 }
 
 async fn refresh(
@@ -127,17 +129,23 @@ async fn refresh(
     generation: u64,
     results: ScanResults,
     source: Arc<dyn ShareSource>,
+    serving: Option<Arc<ShareCatalog>>,
     progress: ScanProgress,
 ) -> Result<(), ScanError> {
+    let mut previous = serving.map(PreviousCatalog::new).unwrap_or_default();
     if job.load {
-        if let Err(error) = load(generation, &results, &source).await {
-            warn!(%error, "cannot serve the loaded shares, waiting for the scan");
+        match load(generation, &results, &source, previous.clone()).await {
+            Ok(Some(loaded)) => previous = loaded,
+            Ok(None) => {}
+            Err(error) => {
+                warn!(%error, "cannot serve the loaded shares, waiting for the scan");
+            }
         }
         let _ = results.send((generation, ScanUpdate::Loaded));
     }
     if job.scan {
-        let catalog = source.scan(progress).await?;
-        install(generation, &results, catalog, &source).await?;
+        let catalog = source.scan(previous, progress).await?;
+        install(generation, &results, Arc::new(catalog), &source).await?;
     }
     Ok(())
 }
@@ -183,8 +191,14 @@ impl ClientActor {
         let task = tokio::spawn({
             let results = results.clone();
             let source = self.sharing.source.clone();
+            let serving = self
+                .sharing
+                .index
+                .as_ref()
+                .map(|index| index.catalog().clone());
             async move {
-                let result = refresh(job, generation, results.clone(), source, progress).await;
+                let result =
+                    refresh(job, generation, results.clone(), source, serving, progress).await;
                 let _ = results.send((generation, ScanUpdate::Done(result)));
             }
         });

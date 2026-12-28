@@ -8,8 +8,8 @@ use super::cache;
 use super::scan::{self, WalkError, key_path};
 use super::{ScanMode, SharedFolder};
 use crate::storage::{
-    OpenedShare, ScanError, ScanProgress, ShareCatalog, ShareFilters, ShareKey, ShareSource,
-    check_share_name,
+    OpenedShare, PreviousCatalog, ScanError, ScanProgress, ShareCatalog, ShareFilters, ShareKey,
+    ShareSource, check_share_name,
 };
 use crate::types::BoxFuture;
 
@@ -62,7 +62,10 @@ fn blocking<T: Send + 'static>(
 }
 
 impl ShareSource for LocalShares {
-    fn load(&self) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>> {
+    fn load(
+        &self,
+        previous: PreviousCatalog,
+    ) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>> {
         let config = self.config.clone();
         blocking(move || {
             if config.folders.is_empty() {
@@ -72,11 +75,15 @@ impl ShareSource for LocalShares {
             if cached.folders().is_empty() {
                 return Ok(None);
             }
-            Ok(Some(scan::restrict(&cached, &config.folders)))
+            Ok(Some(scan::restrict(&cached, &config.folders, &previous)))
         })
     }
 
-    fn scan(&self, progress: ScanProgress) -> BoxFuture<Result<ShareCatalog, ScanError>> {
+    fn scan(
+        &self,
+        previous: PreviousCatalog,
+        progress: ScanProgress,
+    ) -> BoxFuture<Result<ShareCatalog, ScanError>> {
         let config = self.config.clone();
         blocking(move || {
             if config.folders.is_empty() {
@@ -88,6 +95,7 @@ impl ShareSource for LocalShares {
                 &config.filters,
                 config.mode,
                 &cached,
+                &previous,
                 &progress,
             )
             .map_err(|error| match error {
@@ -155,11 +163,20 @@ mod tests {
         )
         .unwrap();
 
-        assert!(source.load().await.unwrap().is_none());
+        assert!(
+            source
+                .load(PreviousCatalog::default())
+                .await
+                .unwrap()
+                .is_none()
+        );
         let progress = ScanProgress::new(Arc::new(AtomicBool::new(false)), |_| {});
-        let scanned = source.scan(progress).await.unwrap();
+        let scanned = source
+            .scan(PreviousCatalog::default(), progress)
+            .await
+            .unwrap();
         let loaded = source
-            .load()
+            .load(PreviousCatalog::default())
             .await
             .unwrap()
             .expect("the scan was persisted");
@@ -199,7 +216,10 @@ mod tests {
             .unwrap()
         };
 
-        let first = scan_as("Music").scan(progress()).await.unwrap();
+        let first = scan_as("Music")
+            .scan(PreviousCatalog::default(), progress())
+            .await
+            .unwrap();
         let folder = &first.folders()[0];
         let mut cached = ShareCatalog::new();
         cached
@@ -222,7 +242,10 @@ mod tests {
             .unwrap();
         cache::save(&catalog, &cached);
 
-        let renamed = scan_as("Tunes").scan(progress()).await.unwrap();
+        let renamed = scan_as("Tunes")
+            .scan(PreviousCatalog::default(), progress())
+            .await
+            .unwrap();
         let folder = &renamed.folders()[0];
         assert_eq!(folder.virtual_path(), "Tunes");
         assert_eq!(renamed.files(folder)[0].attributes().bit_depth, Some(16));

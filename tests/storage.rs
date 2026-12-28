@@ -14,8 +14,8 @@ use tokio::time::timeout;
 use common::{client_config, start_fake_server};
 use soulseek::client::{Client, ClientEvent, EnqueueResult, SearchScope, TransferWork};
 use soulseek::storage::{
-    CatalogFile, Download, DownloadRequest, DownloadStore, OpenedDownload, OpenedShare, ScanError,
-    ScanProgress, ShareCatalog, ShareKey, ShareSource,
+    CatalogFile, Download, DownloadRequest, DownloadStore, OpenedDownload, OpenedShare,
+    PreviousCatalog, ScanError, ScanProgress, ShareCatalog, ShareKey, ShareSource,
 };
 use soulseek::types::{BoxFuture, FileAttributes, TransferSnapshot};
 
@@ -36,7 +36,7 @@ impl MemoryShares {
 }
 
 impl ShareSource for MemoryShares {
-    fn load(&self) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>> {
+    fn load(&self, _: PreviousCatalog) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>> {
         Box::pin(async {
             Err(ScanError::Source(Box::new(io::Error::other(
                 "nothing persisted yet",
@@ -44,7 +44,11 @@ impl ShareSource for MemoryShares {
         })
     }
 
-    fn scan(&self, _: ScanProgress) -> BoxFuture<Result<ShareCatalog, ScanError>> {
+    fn scan(
+        &self,
+        _: PreviousCatalog,
+        _: ScanProgress,
+    ) -> BoxFuture<Result<ShareCatalog, ScanError>> {
         let files = self
             .files
             .iter()

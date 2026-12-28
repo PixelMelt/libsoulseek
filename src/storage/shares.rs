@@ -3,7 +3,7 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::ShareCatalog;
+use super::{PreviousCatalog, ShareCatalog};
 use crate::types::{BoxFuture, FileReader};
 
 const PROGRESS_INTERVAL: u64 = 1000;
@@ -86,9 +86,14 @@ impl ScanProgress {
 }
 
 pub trait ShareSource: Send + Sync + 'static {
-    fn load(&self) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>>;
+    fn load(&self, previous: PreviousCatalog)
+    -> BoxFuture<Result<Option<ShareCatalog>, ScanError>>;
 
-    fn scan(&self, progress: ScanProgress) -> BoxFuture<Result<ShareCatalog, ScanError>>;
+    fn scan(
+        &self,
+        previous: PreviousCatalog,
+        progress: ScanProgress,
+    ) -> BoxFuture<Result<ShareCatalog, ScanError>>;
 
     fn size(&self, key: ShareKey) -> BoxFuture<io::Result<u64>>;
 

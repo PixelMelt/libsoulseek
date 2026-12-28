@@ -8,7 +8,7 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use serde::ser::SerializeStruct;
+use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use tracing::{error, warn};
 
@@ -47,7 +47,10 @@ struct StoredFile {
 
 struct CatalogRecord<'a>(&'a ShareCatalog);
 
-struct Records<F>(F);
+struct Records<F> {
+    count: usize,
+    records: F,
+}
 
 impl<F, I> Serialize for Records<F>
 where
@@ -55,7 +58,11 @@ where
     I: Iterator<Item: Serialize>,
 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq((self.0)())
+        let mut sequence = serializer.serialize_seq(Some(self.count))?;
+        for record in (self.records)() {
+            sequence.serialize_element(&record)?;
+        }
+        sequence.end()
     }
 }
 
@@ -79,7 +86,7 @@ struct FolderRecord<'a> {
 #[derive(Serialize)]
 struct FileRecord<'a> {
     name: &'a str,
-    name_lower: &'a str,
+    name_lower: String,
     real_name: &'a OsStr,
     size: u64,
     mtime: u64,
@@ -117,11 +124,20 @@ impl Serialize for CatalogRecord<'_> {
         let mut record = serializer.serialize_struct("ShareCatalog", 2)?;
         record.serialize_field(
             "folders",
-            &Records(|| catalog.folders().iter().map(FolderRecord::from)),
+            &Records {
+                count: catalog.folders().len(),
+                records: || catalog.folders().iter().map(FolderRecord::from),
+            },
         )?;
         record.serialize_field(
             "files",
-            &Records(|| catalog.all_files().iter().map(FileRecord::from)),
+            &Records {
+                count: catalog.file_count(),
+                records: || {
+                    let files = catalog.folders().iter().flat_map(CatalogFolder::files);
+                    files.map(FileRecord::from)
+                },
+            },
         )?;
         record.end()
     }
@@ -362,8 +378,9 @@ mod tests {
                 })
                 .collect(),
             files: catalog
-                .all_files()
+                .folders()
                 .iter()
+                .flat_map(CatalogFolder::files)
                 .map(|file| PreviousFile {
                     name: file.name().into(),
                     name_lower: file.name_lower().into(),

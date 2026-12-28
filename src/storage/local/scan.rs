@@ -10,7 +10,9 @@ use tracing::{info, warn};
 
 use super::SharedFolder;
 use super::audio::{has_audio_extension, is_missing_vbr, read_attributes};
-use crate::storage::{CatalogFile, ScanProgress, ShareCatalog, ShareFilters, escape_backslashes};
+use crate::storage::{
+    CatalogFile, PreviousCatalog, ScanProgress, ShareCatalog, ShareFilters, escape_backslashes,
+};
 use crate::types::FileAttributes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,13 +58,18 @@ struct Walk<'a> {
     filters: &'a ShareFilters,
     mode: ScanMode,
     cache: AttributeCache<'a>,
+    previous: &'a PreviousCatalog,
     progress: &'a ScanProgress,
     virtual_paths: HashSet<String>,
     catalog: ShareCatalog,
     misses: Vec<(u32, PathBuf)>,
 }
 
-pub(super) fn restrict(catalog: &ShareCatalog, shared_folders: &[SharedFolder]) -> ShareCatalog {
+pub(super) fn restrict(
+    catalog: &ShareCatalog,
+    shared_folders: &[SharedFolder],
+    previous: &PreviousCatalog,
+) -> ShareCatalog {
     let roots: Vec<(&str, PathBuf, bool)> = shared_folders
         .iter()
         .filter_map(|shared| {
@@ -85,7 +92,8 @@ pub(super) fn restrict(catalog: &ShareCatalog, shared_folders: &[SharedFolder]) 
             continue;
         };
         restricted
-            .push_folder(
+            .push_folder_reusing(
+                previous,
                 folder.virtual_path().to_owned(),
                 folder.key().to_vec(),
                 *buddy_only,
@@ -100,7 +108,8 @@ pub(super) fn walk(
     shared_folders: &[SharedFolder],
     filters: &ShareFilters,
     mode: ScanMode,
-    previous: &ShareCatalog,
+    cached: &ShareCatalog,
+    previous: &PreviousCatalog,
     progress: &ScanProgress,
 ) -> Result<ShareCatalog, WalkError> {
     let mut virtual_names = HashSet::new();
@@ -111,11 +120,11 @@ pub(super) fn walk(
             });
         }
     }
-    let cache = previous
+    let cache = cached
         .folders()
         .iter()
         .map(|folder| {
-            let files = previous
+            let files = cached
                 .files(folder)
                 .iter()
                 .map(|file| (file.key(), file))
@@ -127,6 +136,7 @@ pub(super) fn walk(
         filters,
         mode,
         cache,
+        previous,
         progress,
         virtual_paths: HashSet::new(),
         catalog: ShareCatalog::new(),
@@ -259,7 +269,8 @@ impl Walk<'_> {
             }
             let files = files.into_iter().map(|(file, _)| file).collect();
             self.catalog
-                .push_folder(
+                .push_folder_reusing(
+                    self.previous,
                     virtual_dir,
                     real_dir.into_os_string().into_vec(),
                     shared.buddy_only,
@@ -341,12 +352,13 @@ mod tests {
         cache_path: &Path,
         cancelled: bool,
     ) -> Result<ShareCatalog, WalkError> {
-        let previous = cache::load(cache_path);
+        let cached = cache::load(cache_path);
         let catalog = walk(
             shared_folders,
             filters,
             mode,
-            &previous,
+            &cached,
+            &PreviousCatalog::default(),
             &progress(cancelled),
         )?;
         cache::save(cache_path, &catalog);
@@ -627,12 +639,13 @@ mod tests {
             &filters(&[]),
             ScanMode::Full,
             &ShareCatalog::new(),
+            &PreviousCatalog::default(),
             &progress(false),
         )
         .unwrap();
         assert_eq!(catalog.folders().len(), 3);
 
-        let public_only = restrict(&catalog, &shares[..1]);
+        let public_only = restrict(&catalog, &shares[..1], &PreviousCatalog::default());
         assert_eq!(counts(&public_only), (2, 2));
         assert!(
             public_only
@@ -650,6 +663,7 @@ mod tests {
                 path: base.join("public"),
                 buddy_only: true,
             }],
+            &PreviousCatalog::default(),
         );
         assert!(flipped.folders().iter().all(CatalogFolder::buddy_only));
 
@@ -660,6 +674,7 @@ mod tests {
                 path: base.join("public"),
                 buddy_only: false,
             }],
+            &PreviousCatalog::default(),
         );
         assert!(renamed.folders().is_empty());
     }

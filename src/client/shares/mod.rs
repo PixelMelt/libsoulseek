@@ -58,7 +58,6 @@ impl SharesIndex {
         source: Arc<dyn ShareSource>,
     ) -> Result<Self, CatalogError> {
         let folders = catalog.folders();
-        let files = catalog.all_files();
         let mut folders_by_path: Vec<u32> = (0..folders.len() as u32).collect();
         folders_by_path.sort_by(|&left, &right| {
             folders[left as usize]
@@ -80,12 +79,10 @@ impl SharesIndex {
                     postings.folders.push(folder_id as u32)
                 });
             }
-            for file_id in folder.file_range() {
-                index_words(
-                    &mut word_index,
-                    files[file_id as usize].name_lower(),
-                    |postings| postings.files.push(file_id),
-                );
+            for (file_id, file) in folder.file_range().zip(folder.files()) {
+                index_words(&mut word_index, &file.name_lower(), |postings| {
+                    postings.files.push(file_id)
+                });
             }
         }
         let mut folders_by_lower_path = folders_by_path.clone();
@@ -95,16 +92,12 @@ impl SharesIndex {
                 .cmp(folders[right as usize].virtual_path_lower())
                 .then_with(|| left.cmp(&right))
         });
-        let mut resolve_files = Vec::with_capacity(files.len());
+        let mut resolve_files = Vec::with_capacity(catalog.file_count());
         for folder in folders {
             let start = resolve_files.len();
             resolve_files.extend(folder.file_range());
-            resolve_files[start..].sort_by(|&left, &right| {
-                files[left as usize]
-                    .name_lower()
-                    .cmp(files[right as usize].name_lower())
-                    .then_with(|| left.cmp(&right))
-            });
+            resolve_files[start..]
+                .sort_by_cached_key(|&file| (folder.file(file).name_lower(), file));
         }
 
         let mut word_ids = HashMap::with_capacity(word_index.len());
@@ -142,6 +135,10 @@ impl SharesIndex {
             public_browse_frame,
             buddy_browse_frame,
         })
+    }
+
+    pub fn catalog(&self) -> &Arc<ShareCatalog> {
+        &self.catalog
     }
 
     pub fn source(&self) -> &Arc<dyn ShareSource> {
@@ -190,7 +187,6 @@ impl SharesIndex {
         is_buddy: bool,
     ) -> Option<(ShareKey, u64, &FileAttributes)> {
         let folders = self.catalog.folders();
-        let files = self.catalog.all_files();
         let (directory, name) = virtual_path.rsplit_once('\\')?;
         let directory_lower = directory.to_lowercase();
         let name_lower = name.to_lowercase();
@@ -206,11 +202,11 @@ impl SharesIndex {
             let range = folder.file_range();
             let candidates = &self.resolve_files[range.start as usize..range.end as usize];
             let file_range = equal_range(candidates, |&file| {
-                files[file as usize].name_lower().cmp(name_lower.as_str())
+                folder.file(file).name_lower().cmp(&name_lower)
             });
             for &file_id in &candidates[file_range] {
                 first.get_or_insert((folder_id, file_id));
-                let file = &files[file_id as usize];
+                let file = folder.file(file_id);
                 if folder.virtual_path() == directory && file.name() == name {
                     exact = Some((folder_id, file_id));
                     break;
@@ -225,7 +221,7 @@ impl SharesIndex {
         if folder.buddy_only() && !is_buddy {
             return None;
         }
-        let file = &files[file_id as usize];
+        let file = folder.file(file_id);
         Some((
             ShareKey::new(folder.key(), file.key()),
             file.size(),
@@ -283,7 +279,6 @@ impl SharesIndex {
             .collect();
 
         let folders = self.catalog.folders();
-        let files = self.catalog.all_files();
         let mut results = Vec::new();
         let mut path_lower = String::new();
         for file_id in self.posting_files(seed) {
@@ -297,16 +292,16 @@ impl SharesIndex {
             {
                 continue;
             }
-            let folder = &folders[self.folder_for_file(file_id) as usize];
+            let folder = &folders[self.catalog.folder_for_file(file_id) as usize];
             if !is_buddy && folder.buddy_only() {
                 continue;
             }
-            let file = &files[file_id as usize];
+            let file = folder.file(file_id);
             if !excluded_phrases.is_empty() {
                 path_lower.clear();
                 path_lower.push_str(folder.virtual_path_lower());
                 path_lower.push('\\');
-                path_lower.push_str(file.name_lower());
+                path_lower.push_str(&file.name_lower());
                 if excluded_phrases
                     .iter()
                     .any(|phrase| path_lower.contains(phrase.as_str()))
@@ -347,7 +342,7 @@ impl SharesIndex {
         postings.files.binary_search(&file_id).is_ok()
             || postings
                 .folders
-                .binary_search(&self.folder_for_file(file_id))
+                .binary_search(&self.catalog.folder_for_file(file_id))
                 .is_ok()
     }
 
@@ -417,12 +412,6 @@ impl SharesIndex {
                 .collect(),
         }
     }
-
-    fn folder_for_file(&self, file_id: u32) -> u32 {
-        self.catalog
-            .folders()
-            .partition_point(|folder| folder.file_range().end <= file_id) as u32
-    }
 }
 
 fn equal_range<T>(slice: &[T], mut compare: impl FnMut(&T) -> std::cmp::Ordering) -> Range<usize> {
@@ -436,17 +425,21 @@ pub(crate) mod tests {
     use std::io;
 
     use super::*;
-    use crate::storage::{CatalogFile, OpenedShare, ScanError, ScanProgress};
+    use crate::storage::{CatalogFile, OpenedShare, PreviousCatalog, ScanError, ScanProgress};
     use crate::types::{BoxFuture, DEFAULT_MAX_SEARCH_RESULTS, DEFAULT_MIN_SEARCH_CHARS};
 
     pub(crate) struct NoSource;
 
     impl ShareSource for NoSource {
-        fn load(&self) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>> {
+        fn load(&self, _: PreviousCatalog) -> BoxFuture<Result<Option<ShareCatalog>, ScanError>> {
             unreachable!("index tests never load")
         }
 
-        fn scan(&self, _: ScanProgress) -> BoxFuture<Result<ShareCatalog, ScanError>> {
+        fn scan(
+            &self,
+            _: PreviousCatalog,
+            _: ScanProgress,
+        ) -> BoxFuture<Result<ShareCatalog, ScanError>> {
             unreachable!("index tests never scan")
         }
 
